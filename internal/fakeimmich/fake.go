@@ -164,8 +164,9 @@ func solidJPEG(w, h int, c color.RGBA) []byte {
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	s.Requests = append(s.Requests, r.Method+" "+r.URL.Path)
+	key := s.APIKey
 	s.mu.Unlock()
-	if r.URL.Path != "/api/server/ping" && r.Header.Get("x-api-key") != s.APIKey {
+	if r.URL.Path != "/api/server/ping" && r.Header.Get("x-api-key") != key {
 		jsonErr(w, http.StatusUnauthorized, "Invalid API key")
 		return
 	}
@@ -410,4 +411,11 @@ func (s *Server) media(kind string) http.HandlerFunc {
 		w.Header().Set("ETag", `"`+a.ID[:8]+kind+`"`)
 		http.ServeContent(w, r, "", a.CreatedAt, bytes.NewReader(data))
 	}
+}
+
+// SetAPIKey changes the accepted key (simulates a revoked key).
+func (s *Server) SetAPIKey(k string) {
+	s.mu.Lock()
+	s.APIKey = k
+	s.mu.Unlock()
 }
