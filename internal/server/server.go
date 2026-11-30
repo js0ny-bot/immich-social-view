@@ -22,6 +22,7 @@ import (
 	gmhtml "github.com/yuin/goldmark/renderer/html"
 
 	"immich-social-view/internal/immich"
+	"immich-social-view/internal/logx"
 	"immich-social-view/internal/scope"
 	"immich-social-view/internal/store"
 )
@@ -123,7 +124,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.Auth.Login(w, in.Password) {
-		s.Log.Warn("failed login", "remote", r.RemoteAddr)
+		s.logger("auth.login").Warn("failed login", "remote", r.RemoteAddr)
 		writeError(w, http.StatusUnauthorized, "wrong password")
 		return
 	}
@@ -211,7 +212,7 @@ func (s *Server) postViews(r *http.Request, posts []*store.Post) []PostView {
 func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 	t, err := s.Scope.Tag(r.Context())
 	if err != nil {
-		s.Log.Error("resolve tag", "err", err)
+		s.logger("api").Error("resolve tag", "err", err)
 		writeError(w, http.StatusBadGateway, "cannot reach Immich or resolve tag")
 		return
 	}
@@ -224,7 +225,7 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleTagAssets(w http.ResponseWriter, r *http.Request) {
 	t, err := s.Scope.Tag(r.Context())
 	if err != nil {
-		s.Log.Error("resolve tag", "err", err)
+		s.logger("api").Error("resolve tag", "err", err)
 		writeError(w, http.StatusBadGateway, "cannot reach Immich or resolve tag")
 		return
 	}
@@ -234,7 +235,7 @@ func (s *Server) handleTagAssets(w http.ResponseWriter, r *http.Request) {
 	}
 	page, err := s.Immich.AssetsByTag(r.Context(), t.ID, r.URL.Query().Get("cursor"), size)
 	if err != nil {
-		s.Log.Error("search tag assets", "err", err)
+		s.logger("api").Error("search tag assets", "err", err)
 		writeError(w, http.StatusBadGateway, "Immich search failed")
 		return
 	}
@@ -285,7 +286,7 @@ func (s *Server) handleListPosts(w http.ResponseWriter, r *http.Request) {
 	}
 	posts, next, err := s.Store.ListPosts(r.Context(), cur, limit)
 	if err != nil {
-		s.Log.Error("list posts", "err", err)
+		s.logger("api").Error("list posts", "err", err)
 		writeError(w, http.StatusInternalServerError, "database error")
 		return
 	}
@@ -385,7 +386,7 @@ func (s *Server) handleCreatePost(w http.ResponseWriter, r *http.Request) {
 	}
 	p, err := s.Store.CreatePost(r.Context(), pi)
 	if err != nil {
-		s.Log.Error("create post", "err", err)
+		s.logger("api").Error("create post", "err", err)
 		writeError(w, http.StatusInternalServerError, "database error")
 		return
 	}
@@ -425,7 +426,7 @@ func (s *Server) handleUpdatePost(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not found")
 		return
 	} else if err != nil {
-		s.Log.Error("update post", "err", err)
+		s.logger("api").Error("update post", "err", err)
 		writeError(w, http.StatusInternalServerError, "database error")
 		return
 	}
@@ -447,3 +448,5 @@ func (s *Server) handleDeletePost(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
+
+func (s *Server) logger(module string) *slog.Logger { return logx.Module(s.Log, module) }

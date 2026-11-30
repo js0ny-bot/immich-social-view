@@ -237,7 +237,7 @@ func (s *Server) assetJSON(a *Asset, withTags bool) map[string]any {
 	m := map[string]any{
 		"id": a.ID, "type": a.Type, "originalFileName": a.FileName, "originalMimeType": a.MimeType,
 		"originalPath": "/upload/" + a.FileName, "ownerId": "00000000-0000-4000-8000-000000000001",
-		"checksum": base64.StdEncoding.EncodeToString([]byte(a.ID[:20])),
+		"checksum":  base64.StdEncoding.EncodeToString([]byte(a.ID[:20])),
 		"createdAt": ts, "updatedAt": ts, "fileCreatedAt": ts, "fileModifiedAt": ts, "localDateTime": ts,
 		"duration": nil, "thumbhash": nil, "width": a.Width, "height": a.Height,
 		"hasMetadata": true, "isArchived": false, "isEdited": false, "isFavorite": false,

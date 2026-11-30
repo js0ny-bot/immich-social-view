@@ -8,11 +8,13 @@ import (
 	"flag"
 	"fmt"
 	"image/color"
-	"log"
+	"log/slog"
 	"net/http"
+	"os"
 	"time"
 
 	"immich-social-view/internal/fakeimmich"
+	"immich-social-view/internal/logx"
 )
 
 func main() {
@@ -20,6 +22,7 @@ func main() {
 	key := flag.String("api-key", "fake-api-key", "API key clients must send")
 	n := flag.Int("images", 24, "number of tagged images to seed")
 	flag.Parse()
+	log := logx.Module(logx.New(os.Stderr, slog.LevelInfo), "fake-immich")
 
 	f := fakeimmich.New(*key)
 	tag := f.AddTag("social")
@@ -39,16 +42,19 @@ func main() {
 
 	c, err := fakeimmich.NewConformance(f)
 	if err != nil {
-		log.Fatal(err)
+		log.Error(err.Error())
+		os.Exit(1)
 	}
 	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		before := len(c.Violations())
 		c.ServeHTTP(w, r)
 		for _, v := range c.Violations()[before:] {
-			log.Printf("SPEC VIOLATION: %s", v)
+			log.Warn("spec violation", "detail", v)
 		}
 	})
-	log.Printf("fake Immich (spec %s) on http://%s  api key %q  tag %q (%s); out-of-scope asset %s",
-		fakeimmich.SpecVersion, *addr, *key, tag.Value, tag.ID, priv.ID)
-	log.Fatal(http.ListenAndServe(*addr, h))
+	log.Info("serving", "spec", fakeimmich.SpecVersion, "url", "http://"+*addr, "api_key", *key,
+		"tag", tag.Value, "tag_id", tag.ID, "out_of_scope_asset", priv.ID)
+	err = http.ListenAndServe(*addr, h)
+	log.Error(err.Error())
+	os.Exit(1)
 }

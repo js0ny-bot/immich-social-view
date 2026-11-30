@@ -37,7 +37,7 @@ func (s *Server) handleMedia(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := s.Scope.Check(r.Context(), id)
 	if res.Status == scope.Unavailable {
-		s.Log.Error("scope check", "asset", id, "err", err)
+		s.logger("proxy").Error("scope check", "asset", id, "err", err)
 		writeError(w, http.StatusBadGateway, "Immich unavailable")
 		return
 	}
@@ -54,7 +54,7 @@ func (s *Server) handleMedia(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, r.Context().Err()) {
 			return
 		}
-		s.Log.Error("media proxy", "asset", id, "err", err)
+		s.logger("proxy").Error("media proxy", "asset", id, "err", err)
 		writeError(w, http.StatusBadGateway, "Immich unavailable")
 		return
 	}
@@ -67,7 +67,7 @@ func (s *Server) handleMedia(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not found")
 		return
 	default:
-		s.Log.Error("media proxy upstream", "asset", id, "status", resp.StatusCode)
+		s.logger("proxy").Error("media proxy upstream", "asset", id, "status", resp.StatusCode)
 		writeError(w, http.StatusBadGateway, "Immich error")
 		return
 	}

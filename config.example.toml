@@ -1,0 +1,24 @@
+# immich-social-view configuration.
+#
+# Precedence: command-line flag > environment variable > this file > default.
+# The default location of this file is $IMMICH_SOCIAL_VIEW_APP_DIR/config.toml
+# (the current directory when the variable is unset); --config selects another.
+# Relative paths below are resolved against the same application directory.
+# Secrets never go in this file: they are read from the *_file paths.
+
+listen = "127.0.0.1:8080"          # IMMICH_SOCIAL_VIEW_LISTEN / --listen
+database = "immich-social-view.db" # IMMICH_SOCIAL_VIEW_DATABASE / --database
+log_level = "info"                 # LOG_LEVEL / --log-level: debug, info, warn, error
+cookie_secure = false              # set true when users reach the app over HTTPS
+session_ttl = "720h"               # how long a login lasts
+
+[immich]
+url = "http://immich-server:2283"                  # with or without /api
+api_key_file = "/run/secrets/immich-api-key"       # needs asset.read, asset.view, asset.download, tag.read
+tag = "social"                                     # tag id, full path ("a/b") or unique name
+scope_cache_ttl = "60s"                            # how quickly untag/delete in Immich takes effect
+
+[auth]
+# Contents: a bcrypt hash from `immich-social-view hash-password` (recommended)
+# or the plain password.
+password_file = "/run/secrets/immich-social-view-password"

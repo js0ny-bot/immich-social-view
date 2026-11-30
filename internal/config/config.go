@@ -1,12 +1,23 @@
-// Package config loads settings from an optional TOML file and environment
-// variables. Environment variables override the file.
+// Package config loads settings with the precedence
+//
+//	command-line option > environment variable > configuration file > default
+//
+// The configuration file is TOML. Secrets are never inline: the Immich API
+// key and the login password are read from files named by *_file keys.
+//
+// The application directory is $IMMICH_SOCIAL_VIEW_APP_DIR (default: the
+// current directory). It holds the default config.toml and the database, and
+// relative paths are resolved against it.
 package config
 
 import (
 	"errors"
 	"fmt"
+	"io/fs"
+	"log/slog"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -14,33 +25,42 @@ import (
 	"github.com/BurntSushi/toml"
 )
 
+const (
+	EnvAppDir       = "IMMICH_SOCIAL_VIEW_APP_DIR"
+	DefaultFileName = "config.toml"
+)
+
 type Config struct {
-	// ImmichURL is the base URL of the Immich server, e.g. http://immich:2283
-	// (with or without the trailing /api).
-	ImmichURL string `toml:"immich_url"`
-	// ImmichAPIKey is the API key used for every Immich request. It never
-	// leaves the server.
-	ImmichAPIKey     string `toml:"immich_api_key"`
-	ImmichAPIKeyFile string `toml:"immich_api_key_file"`
+	Listen       string     `toml:"listen"`
+	Database     string     `toml:"database"`
+	LogLevel     string     `toml:"log_level"`
+	CookieSecure bool       `toml:"cookie_secure"`
+	SessionTTL   Duration   `toml:"session_ttl"`
+	Immich       ImmichConf `toml:"immich"`
+	Auth         AuthConf   `toml:"auth"`
+
+	// Resolved at load time, not configurable in the file.
+	AppDir       string     `toml:"-"`
+	File         string     `toml:"-"` // config file actually read, if any
+	ImmichAPIKey string     `toml:"-"` // contents of immich.api_key_file
+	Password     string     `toml:"-"` // plain password from auth.password_file, or
+	PasswordHash string     `toml:"-"` // bcrypt hash from auth.password_file
+	Level        slog.Level `toml:"-"`
+}
+
+type ImmichConf struct {
+	URL        string `toml:"url"`
+	APIKeyFile string `toml:"api_key_file"`
 	// Tag selects the media in scope: a tag UUID, its full path value
 	// (e.g. "social/public") or, if unambiguous, its leaf name.
-	Tag string `toml:"tag"`
-
-	// Exactly one of Password / PasswordHash (bcrypt) / PasswordFile.
-	Password     string `toml:"password"`
-	PasswordHash string `toml:"password_hash"`
-	PasswordFile string `toml:"password_file"`
-
-	DatabasePath string `toml:"database"`
-	Listen       string `toml:"listen"`
-
-	// CookieSecure sets the Secure flag on the session cookie. Turn it on
-	// when the app is only reached over HTTPS (e.g. behind a TLS proxy).
-	CookieSecure bool `toml:"cookie_secure"`
-	// SessionTTL is how long a login lasts, e.g. "720h".
-	SessionTTL Duration `toml:"session_ttl"`
-	// ScopeCacheTTL is how long an asset's validity check is cached.
+	Tag           string   `toml:"tag"`
 	ScopeCacheTTL Duration `toml:"scope_cache_ttl"`
+}
+
+type AuthConf struct {
+	// PasswordFile holds either a bcrypt hash (recommended, see
+	// `immich-social-view hash-password`) or the plain password.
+	PasswordFile string `toml:"password_file"`
 }
 
 // Duration is a time.Duration that decodes from strings like "90s".
@@ -55,117 +75,226 @@ func (d *Duration) UnmarshalText(b []byte) error {
 	return nil
 }
 
-func defaults() Config {
+func (d Duration) MarshalText() ([]byte, error) { return []byte(d.String()), nil }
+
+func Defaults() Config {
 	return Config{
-		DatabasePath:  "immich-social-view.db",
-		Listen:        "127.0.0.1:8080",
-		SessionTTL:    Duration{30 * 24 * time.Hour},
-		ScopeCacheTTL: Duration{60 * time.Second},
+		Listen:     "127.0.0.1:8080",
+		Database:   "immich-social-view.db",
+		LogLevel:   "info",
+		SessionTTL: Duration{30 * 24 * time.Hour},
+		Immich:     ImmichConf{ScopeCacheTTL: Duration{60 * time.Second}},
 	}
 }
 
-// Env variable names.
-const (
-	EnvConfigFile = "ISV_CONFIG"
-)
+// Field describes one overridable setting: its config key path, the
+// environment variable and the command-line flag that override it.
+type Field struct {
+	Key   string // TOML key path, also used in error messages
+	Env   string
+	Flag  string
+	Usage string
+	Bool  bool
+	set   func(c *Config, v string) error
+}
 
-// Load reads the config file (path from argument, or $ISV_CONFIG if empty)
-// and applies ISV_* environment overrides, then validates.
-func Load(path string, getenv func(string) string) (*Config, error) {
+func str(dst func(*Config) *string) func(*Config, string) error {
+	return func(c *Config, v string) error { *dst(c) = v; return nil }
+}
+
+func dur(dst func(*Config) *Duration) func(*Config, string) error {
+	return func(c *Config, v string) error { return dst(c).UnmarshalText([]byte(v)) }
+}
+
+// Fields lists every setting that can come from the environment or a flag.
+var Fields = []Field{
+	{Key: "listen", Env: "IMMICH_SOCIAL_VIEW_LISTEN", Flag: "listen", Usage: "HTTP listen address",
+		set: str(func(c *Config) *string { return &c.Listen })},
+	{Key: "database", Env: "IMMICH_SOCIAL_VIEW_DATABASE", Flag: "database", Usage: "SQLite database path",
+		set: str(func(c *Config) *string { return &c.Database })},
+	{Key: "log_level", Env: "LOG_LEVEL", Flag: "log-level", Usage: "log level: debug, info, warn, error",
+		set: str(func(c *Config) *string { return &c.LogLevel })},
+	{Key: "cookie_secure", Env: "IMMICH_SOCIAL_VIEW_COOKIE_SECURE", Flag: "cookie-secure", Bool: true,
+		Usage: "mark the session cookie Secure (when served over HTTPS)",
+		set: func(c *Config, v string) error {
+			b, err := strconv.ParseBool(v)
+			c.CookieSecure = b
+			return err
+		}},
+	{Key: "session_ttl", Env: "IMMICH_SOCIAL_VIEW_SESSION_TTL", Flag: "session-ttl", Usage: "login lifetime, e.g. 720h",
+		set: dur(func(c *Config) *Duration { return &c.SessionTTL })},
+	{Key: "immich.url", Env: "IMMICH_SOCIAL_VIEW_IMMICH_URL", Flag: "immich-url", Usage: "Immich base URL",
+		set: str(func(c *Config) *string { return &c.Immich.URL })},
+	{Key: "immich.api_key_file", Env: "IMMICH_SOCIAL_VIEW_IMMICH_API_KEY_FILE", Flag: "immich-api-key-file", Usage: "file containing the Immich API key",
+		set: str(func(c *Config) *string { return &c.Immich.APIKeyFile })},
+	{Key: "immich.tag", Env: "IMMICH_SOCIAL_VIEW_IMMICH_TAG", Flag: "immich-tag", Usage: "Immich tag (id, full path or unique name)",
+		set: str(func(c *Config) *string { return &c.Immich.Tag })},
+	{Key: "immich.scope_cache_ttl", Env: "IMMICH_SOCIAL_VIEW_SCOPE_CACHE_TTL", Flag: "scope-cache-ttl", Usage: "how long an asset's tag check is cached",
+		set: dur(func(c *Config) *Duration { return &c.Immich.ScopeCacheTTL })},
+	{Key: "auth.password_file", Env: "IMMICH_SOCIAL_VIEW_PASSWORD_FILE", Flag: "password-file", Usage: "file containing the bcrypt hash (or plain) login password",
+		set: str(func(c *Config) *string { return &c.Auth.PasswordFile })},
+}
+
+type Options struct {
+	// ConfigPath is the --config value; "" means use <app dir>/config.toml
+	// if it exists. An explicit path that cannot be read is an error.
+	ConfigPath string
+	// Flags maps Field.Flag to values for flags set on the command line.
+	Flags  map[string]string
+	Getenv func(string) string
+}
+
+// Load reads and validates the configuration.
+func Load(o Options) (*Config, error) {
+	getenv := o.Getenv
 	if getenv == nil {
 		getenv = os.Getenv
 	}
-	c := defaults()
+	c := Defaults()
+	c.AppDir = getenv(EnvAppDir)
+	if c.AppDir == "" {
+		wd, err := os.Getwd()
+		if err != nil {
+			return nil, err
+		}
+		c.AppDir = wd
+	}
+
+	path := o.ConfigPath
 	if path == "" {
-		path = getenv(EnvConfigFile)
+		p := filepath.Join(c.AppDir, DefaultFileName)
+		if _, err := os.Stat(p); err == nil {
+			path = p
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return nil, fmt.Errorf("config file %s: %w", p, err)
+		}
 	}
 	if path != "" {
 		md, err := toml.DecodeFile(path, &c)
 		if err != nil {
 			return nil, fmt.Errorf("config file %s: %w", path, err)
 		}
+		c.File = path
 		if und := md.Undecoded(); len(und) > 0 {
-			return nil, fmt.Errorf("config file %s: unknown keys %v", path, und)
+			keys := make([]string, len(und))
+			for i, k := range und {
+				keys[i] = k.String()
+			}
+			return nil, fmt.Errorf("config file %s: unknown keys: %s", path, strings.Join(keys, ", "))
 		}
 	}
-	str := func(dst *string, name string) {
-		if v := getenv(name); v != "" {
-			*dst = v
-		}
-	}
-	str(&c.ImmichURL, "ISV_IMMICH_URL")
-	str(&c.ImmichAPIKey, "ISV_IMMICH_API_KEY")
-	str(&c.ImmichAPIKeyFile, "ISV_IMMICH_API_KEY_FILE")
-	str(&c.Tag, "ISV_TAG")
-	str(&c.Password, "ISV_PASSWORD")
-	str(&c.PasswordHash, "ISV_PASSWORD_HASH")
-	str(&c.PasswordFile, "ISV_PASSWORD_FILE")
-	str(&c.DatabasePath, "ISV_DATABASE")
-	str(&c.Listen, "ISV_LISTEN")
-	if v := getenv("ISV_COOKIE_SECURE"); v != "" {
-		b, err := strconv.ParseBool(v)
-		if err != nil {
-			return nil, fmt.Errorf("ISV_COOKIE_SECURE: %w", err)
-		}
-		c.CookieSecure = b
-	}
-	for name, dst := range map[string]*Duration{"ISV_SESSION_TTL": &c.SessionTTL, "ISV_SCOPE_CACHE_TTL": &c.ScopeCacheTTL} {
-		if v := getenv(name); v != "" {
-			if err := dst.UnmarshalText([]byte(v)); err != nil {
-				return nil, fmt.Errorf("%s: %w", name, err)
+
+	var errs []error
+	for _, f := range Fields {
+		if v := getenv(f.Env); v != "" {
+			if err := f.set(&c, v); err != nil {
+				errs = append(errs, fmt.Errorf("%s (from %s): %w", f.Key, f.Env, err))
 			}
 		}
 	}
-
-	if c.ImmichAPIKeyFile != "" {
-		b, err := os.ReadFile(c.ImmichAPIKeyFile)
-		if err != nil {
-			return nil, fmt.Errorf("immich_api_key_file: %w", err)
-		}
-		c.ImmichAPIKey = strings.TrimSpace(string(b))
-	}
-	if c.PasswordFile != "" {
-		b, err := os.ReadFile(c.PasswordFile)
-		if err != nil {
-			return nil, fmt.Errorf("password_file: %w", err)
-		}
-		v := strings.TrimSpace(string(b))
-		if strings.HasPrefix(v, "$2") {
-			c.PasswordHash = v
-		} else {
-			c.Password = v
+	for _, f := range Fields {
+		if v, ok := o.Flags[f.Flag]; ok {
+			if err := f.set(&c, v); err != nil {
+				errs = append(errs, fmt.Errorf("%s (from --%s): %w", f.Key, f.Flag, err))
+			}
 		}
 	}
-	return &c, c.validate()
+	errs = append(errs, c.resolveAndValidate()...)
+	if len(errs) > 0 {
+		return &c, errors.Join(errs...)
+	}
+	return &c, nil
 }
 
-func (c *Config) validate() error {
+func (c *Config) abs(p string) string {
+	if p == "" || filepath.IsAbs(p) {
+		return p
+	}
+	return filepath.Join(c.AppDir, p)
+}
+
+// readSecret reads a *_file value, trimming whitespace; missing or empty
+// files are errors.
+func readSecret(key, path string) (string, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", key, err)
+	}
+	v := strings.TrimSpace(string(b))
+	if v == "" {
+		return "", fmt.Errorf("%s: file %s is empty", key, path)
+	}
+	return v, nil
+}
+
+func (c *Config) resolveAndValidate() []error {
 	var errs []error
-	if c.ImmichURL == "" {
-		errs = append(errs, errors.New("immich_url / ISV_IMMICH_URL is required"))
-	} else if u, err := url.Parse(c.ImmichURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		errs = append(errs, fmt.Errorf("immich_url %q is not an http(s) URL", c.ImmichURL))
+	bad := func(key, format string, args ...any) {
+		errs = append(errs, fmt.Errorf("%s: "+format, append([]any{key}, args...)...))
 	}
-	if c.ImmichAPIKey == "" {
-		errs = append(errs, errors.New("immich_api_key / ISV_IMMICH_API_KEY (or _FILE) is required"))
+
+	c.Database = c.abs(c.Database)
+	c.Immich.APIKeyFile = c.abs(c.Immich.APIKeyFile)
+	c.Auth.PasswordFile = c.abs(c.Auth.PasswordFile)
+
+	if c.Listen == "" {
+		bad("listen", "must not be empty")
 	}
-	if strings.TrimSpace(c.Tag) == "" {
-		errs = append(errs, errors.New("tag / ISV_TAG is required"))
+	if c.Database == "" {
+		bad("database", "must not be empty")
 	}
-	if c.Password == "" && c.PasswordHash == "" {
-		errs = append(errs, errors.New("password, password_hash or password_file is required"))
-	}
-	if c.Password != "" && c.PasswordHash != "" {
-		errs = append(errs, errors.New("set only one of password and password_hash"))
-	}
-	if c.PasswordHash != "" && !strings.HasPrefix(c.PasswordHash, "$2") {
-		errs = append(errs, errors.New("password_hash must be a bcrypt hash (see `immich-social-view hash-password`)"))
+	if lv, err := ParseLevel(c.LogLevel); err != nil {
+		bad("log_level", "%v", err)
+	} else {
+		c.Level = lv
 	}
 	if c.SessionTTL.Duration <= 0 {
-		errs = append(errs, errors.New("session_ttl must be positive"))
+		bad("session_ttl", "must be positive")
 	}
-	if c.ScopeCacheTTL.Duration < 0 {
-		errs = append(errs, errors.New("scope_cache_ttl must not be negative"))
+	if c.Immich.URL == "" {
+		bad("immich.url", "is required")
+	} else if u, err := url.Parse(c.Immich.URL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		bad("immich.url", "%q is not an http(s) URL", c.Immich.URL)
 	}
-	return errors.Join(errs...)
+	if strings.TrimSpace(c.Immich.Tag) == "" {
+		bad("immich.tag", "is required")
+	}
+	if c.Immich.ScopeCacheTTL.Duration < 0 {
+		bad("immich.scope_cache_ttl", "must not be negative")
+	}
+	if c.Immich.APIKeyFile == "" {
+		bad("immich.api_key_file", "is required")
+	} else if v, err := readSecret("immich.api_key_file", c.Immich.APIKeyFile); err != nil {
+		errs = append(errs, err)
+	} else {
+		c.ImmichAPIKey = v
+	}
+	if c.Auth.PasswordFile == "" {
+		bad("auth.password_file", "is required")
+	} else if v, err := readSecret("auth.password_file", c.Auth.PasswordFile); err != nil {
+		errs = append(errs, err)
+	} else if strings.HasPrefix(v, "$2") {
+		if len(v) != 60 {
+			bad("auth.password_file", "looks like a bcrypt hash but is malformed")
+		}
+		c.PasswordHash = v
+	} else {
+		c.Password = v
+	}
+	return errs
+}
+
+// ParseLevel maps a level name to slog.Level.
+func ParseLevel(s string) (slog.Level, error) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "debug":
+		return slog.LevelDebug, nil
+	case "info", "":
+		return slog.LevelInfo, nil
+	case "warn", "warning":
+		return slog.LevelWarn, nil
+	case "error":
+		return slog.LevelError, nil
+	}
+	return 0, fmt.Errorf("unknown level %q (want debug, info, warn or error)", s)
 }
