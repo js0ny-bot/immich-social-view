@@ -1,0 +1,50 @@
+@import 'tailwindcss';
+
+@theme {
+  --color-accent: oklch(0.55 0.16 255);
+  --color-accent-strong: oklch(0.48 0.17 255);
+}
+
+@layer base {
+  :root {
+    color-scheme: light dark;
+  }
+  body {
+    @apply bg-zinc-50 text-zinc-900 antialiased dark:bg-zinc-950 dark:text-zinc-100;
+  }
+}
+
+/* Rendered post bodies (server-side Markdown). */
+.prose-post {
+  @apply leading-relaxed break-words;
+}
+.prose-post p + p,
+.prose-post ul,
+.prose-post ol,
+.prose-post blockquote,
+.prose-post pre {
+  @apply mt-2;
+}
+.prose-post a {
+  @apply text-accent underline underline-offset-2;
+}
+.prose-post ul {
+  @apply list-disc pl-5;
+}
+.prose-post ol {
+  @apply list-decimal pl-5;
+}
+.prose-post blockquote {
+  @apply border-l-4 border-zinc-300 pl-3 text-zinc-600 dark:border-zinc-700 dark:text-zinc-400;
+}
+.prose-post code {
+  @apply rounded bg-zinc-200 px-1 text-sm dark:bg-zinc-800;
+}
+.prose-post pre {
+  @apply overflow-x-auto rounded bg-zinc-200 p-2 text-sm dark:bg-zinc-800;
+}
+.prose-post h1,
+.prose-post h2,
+.prose-post h3 {
+  @apply mt-2 font-semibold;
+}
