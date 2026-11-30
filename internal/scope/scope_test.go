@@ -72,3 +72,36 @@ func TestUnavailable(t *testing.T) {
 		t.Logf("error: %v", err)
 	}
 }
+
+func TestTagReResolved(t *testing.T) {
+	f := fakeimmich.New("k")
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	old := f.AddTag("social")
+	now := time.Now()
+	c := scope.New(immich.New(srv.URL, "k", nil), "social", time.Hour)
+	c.SetClock(func() time.Time { return now })
+	ctx := context.Background()
+	a := f.AddImage("a", now, color.RGBA{}, old.ID)
+	if r, _ := c.Check(ctx, a.ID); r.Status != scope.OK {
+		t.Fatal(r.Status)
+	}
+	// The tag is deleted and recreated under the same name in Immich.
+	f.DeleteTag(old.ID)
+	nt := f.AddTag("social")
+	now = now.Add(scope.TagRefresh + time.Second)
+	got, err := c.Tag(ctx)
+	if err != nil || got.ID != nt.ID {
+		t.Fatalf("tag not re-resolved: %v %v", got, err)
+	}
+	// Cached verdicts about the old tag were dropped.
+	if r, _ := c.Check(ctx, a.ID); r.Status != scope.Untagged {
+		t.Fatalf("stale verdict: %s", r.Status)
+	}
+	// Immich unreachable: the last known tag keeps working.
+	srv.Close()
+	now = now.Add(scope.TagRefresh + time.Second)
+	if got, err := c.Tag(ctx); err != nil || got.ID != nt.ID {
+		t.Fatalf("lost tag while Immich down: %v %v", got, err)
+	}
+}

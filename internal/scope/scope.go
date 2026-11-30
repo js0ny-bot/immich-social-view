@@ -48,31 +48,44 @@ type Checker struct {
 	ttl    time.Duration
 	now    func() time.Time
 
-	mu    sync.Mutex
-	tag   *immich.Tag
-	cache map[string]entry
+	mu         sync.Mutex
+	tag        *immich.Tag
+	tagExpires time.Time
+	cache      map[string]entry
 }
 
 func New(c *immich.Client, tagRef string, ttl time.Duration) *Checker {
 	return &Checker{client: c, tagRef: tagRef, ttl: ttl, now: time.Now, cache: map[string]entry{}}
 }
 
-// Tag resolves (once) and returns the configured tag.
+// TagRefresh bounds how long a resolved tag is trusted, so a tag that is
+// renamed or deleted and recreated in Immich is picked up again.
+const TagRefresh = 10 * time.Minute
+
+// Tag resolves the configured tag, re-resolving it every TagRefresh. If
+// Immich cannot be reached, a previously resolved tag keeps being used.
 func (c *Checker) Tag(ctx context.Context) (*immich.Tag, error) {
 	c.mu.Lock()
-	t := c.tag
+	t, exp := c.tag, c.tagExpires
 	c.mu.Unlock()
-	if t != nil {
+	if t != nil && c.now().Before(exp) {
 		return t, nil
 	}
-	t, err := c.client.ResolveTag(ctx, c.tagRef)
+	nt, err := c.client.ResolveTag(ctx, c.tagRef)
 	if err != nil {
+		var se *immich.StatusError
+		if t != nil && !errors.Is(err, immich.ErrNotFound) && !errors.As(err, &se) {
+			return t, nil // transport error: keep the last known tag
+		}
 		return nil, err
 	}
 	c.mu.Lock()
-	c.tag = t
+	if t != nil && t.ID != nt.ID {
+		c.cache = map[string]entry{} // verdicts were about the old tag
+	}
+	c.tag, c.tagExpires = nt, c.now().Add(TagRefresh)
 	c.mu.Unlock()
-	return t, nil
+	return nt, nil
 }
 
 func (c *Checker) Check(ctx context.Context, id string) (Result, error) {

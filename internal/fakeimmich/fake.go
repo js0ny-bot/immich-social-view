@@ -419,3 +419,13 @@ func (s *Server) SetAPIKey(k string) {
 	s.APIKey = k
 	s.mu.Unlock()
 }
+
+// DeleteTag removes a tag and its assignments.
+func (s *Server) DeleteTag(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.tags, id)
+	for _, a := range s.assets {
+		delete(a.TagIDs, id)
+	}
+}
