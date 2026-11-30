@@ -103,10 +103,14 @@
             </ol>
           {/if}
 
-          <h3 class="mt-4 mb-1 text-sm font-medium">
-            标签 <span class="font-mono">{config?.tag.value ?? '…'}</span> 中的媒体
-          </h3>
-          {#if open}
+          {#if open && config?.mediaSource}
+            <h3 class="mt-4 mb-1 text-sm font-medium">
+              {#if config.tag}
+                标签 <span class="font-mono">{config.tag.value}</span> 中的媒体
+              {:else}
+                可选媒体
+              {/if}
+            </h3>
             <AssetPicker selected={chosen.map((a) => a.id)} max={maxAssets} ontoggle={toggle} />
           {/if}
         </div>

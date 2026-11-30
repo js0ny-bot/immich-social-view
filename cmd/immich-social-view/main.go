@@ -1,5 +1,4 @@
-// Command immich-social-view serves a timeline of posts built from Immich
-// assets that carry a configured tag.
+// Command immich-social-view serves a timeline of posts with optional media.
 package main
 
 import (
@@ -20,7 +19,7 @@ func main() {
 func rootCmd() *cobra.Command {
 	root := &cobra.Command{
 		Use:           "immich-social-view",
-		Short:         "Timeline of tweet-like posts built from tagged Immich media",
+		Short:         "Timeline of posts with media from Immich or a local directory",
 		SilenceUsage:  true,
 		SilenceErrors: false,
 	}

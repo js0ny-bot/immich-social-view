@@ -14,10 +14,10 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"immich-social-view/internal/backend"
 	"immich-social-view/internal/config"
 	"immich-social-view/internal/immich"
 	"immich-social-view/internal/logx"
-	"immich-social-view/internal/scope"
 	"immich-social-view/internal/server"
 	"immich-social-view/internal/store"
 	"immich-social-view/web"
@@ -67,25 +67,39 @@ func serve(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 		return fmt.Errorf("stored session key: %w", err)
 	}
 
-	ic := immich.New(cfg.Immich.URL, cfg.ImmichAPIKey, nil)
-	sc := scope.New(ic, cfg.Immich.Tag, cfg.Immich.ScopeCacheTTL.Duration)
-	// A bad key/tag is reported now, but Immich being down must not stop
-	// the app from starting; the tag is resolved again on demand.
-	pctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	if t, err := sc.Tag(pctx); err != nil {
-		logx.Module(log, "immich").Warn("cannot resolve tag at startup, will retry on demand", "tag", cfg.Immich.Tag, "err", err)
-	} else {
-		logx.Module(log, "immich").Info("using tag", "id", t.ID, "value", t.Value)
+	sources := make(map[string]backend.Source)
+	if dir := cfg.Backend.Local.Directory; dir != "" {
+		local, err := backend.OpenLocal(dir)
+		if err != nil {
+			return fmt.Errorf("open local media directory: %w", err)
+		}
+		defer local.Close()
+		sources[backend.LocalName] = local
 	}
-	cancel()
+	if im := cfg.Backend.Immich; im.URL != "" {
+		client := immich.New(im.URL, cfg.ImmichAPIKey, nil)
+		source := backend.NewImmich(client, im.Tag, im.ScopeCacheTTL.Duration)
+		sources[backend.ImmichName] = source
+		// Avoid waiting on Immich at startup when the picker uses local media.
+		if cfg.Backend.Default == backend.ImmichName {
+			pctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			t, err := source.Tag(pctx)
+			cancel()
+			if err != nil {
+				logx.Module(log, "immich").Warn("cannot resolve tag at startup, will retry on demand", "tag", im.Tag, "err", err)
+			} else {
+				logx.Module(log, "immich").Info("using tag", "id", t.ID, "value", t.Value)
+			}
+		}
+	}
 
 	srv := &server.Server{
-		Store:  st,
-		Immich: ic,
-		Scope:  sc,
-		Auth:   server.NewAuth(cfg.Password, cfg.PasswordHash, key, cfg.SessionTTL.Duration, cfg.CookieSecure),
-		Static: web.Dist(),
-		Log:    log,
+		Store:         st,
+		Sources:       sources,
+		DefaultSource: cfg.Backend.Default,
+		Auth:          server.NewAuth(cfg.Password, cfg.PasswordHash, key, cfg.SessionTTL.Duration, cfg.CookieSecure),
+		Static:        web.Dist(),
+		Log:           log,
 	}
 	hs := &http.Server{
 		Addr:              cfg.Listen,

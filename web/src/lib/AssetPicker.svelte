@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import { api, ApiError, type Asset } from './api';
   import MediaTile from './MediaTile.svelte';
 
@@ -19,7 +20,7 @@
     loading = true;
     error = '';
     try {
-      const page = await api.tagAssets(cursor || undefined);
+      const page = await api.assets(cursor || undefined);
       const seen = new Set(items.map((a) => a.id));
       items = [...items, ...page.items.filter((a) => !seen.has(a.id))];
       cursor = page.nextCursor;
@@ -31,7 +32,7 @@
     }
   }
 
-  $effect(() => {
+  onMount(() => {
     load();
   });
 
@@ -43,7 +44,7 @@
     <p class="mb-2 text-sm text-red-600">加载失败：{error}</p>
   {/if}
   {#if !loading && items.length === 0 && !error}
-    <p class="py-6 text-center text-sm text-zinc-500">该标签下还没有媒体。</p>
+    <p class="py-6 text-center text-sm text-zinc-500">暂无可选媒体。</p>
   {/if}
   <div class="grid grid-cols-3 gap-1 sm:grid-cols-4">
     {#each items as a (a.id)}

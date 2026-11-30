@@ -40,7 +40,7 @@ func TestEnvOnlyAndDefaults(t *testing.T) {
 		t.Fatalf("secrets: %+v", c)
 	}
 	if c.Database != filepath.Join(dir, "immich-social-view.db") || c.Listen != "127.0.0.1:8080" ||
-		c.Level != slog.LevelDebug || !c.CookieSecure || c.Immich.ScopeCacheTTL.Duration != time.Minute || c.File != "" {
+		c.Level != slog.LevelDebug || !c.CookieSecure || c.Backend.Immich.ScopeCacheTTL.Duration != time.Minute || c.File != "" {
 		t.Fatalf("%+v", c)
 	}
 }
@@ -60,8 +60,8 @@ scope_cache_ttl = "10s"
 		t.Fatal(err)
 	}
 	// flag > env > file > default
-	if c.Level != slog.LevelDebug || c.Listen != "env:1" || c.Immich.Tag != "social" ||
-		c.Database != "/abs/db.sqlite" || c.Immich.ScopeCacheTTL.Duration != 10*time.Second || c.SessionTTL.Duration != 720*time.Hour {
+	if c.Level != slog.LevelDebug || c.Listen != "env:1" || c.Backend.Immich.Tag != "social" ||
+		c.Database != "/abs/db.sqlite" || c.Backend.Immich.ScopeCacheTTL.Duration != 10*time.Second || c.SessionTTL.Duration != 720*time.Hour {
 		t.Fatalf("%+v", c)
 	}
 	if c.File != filepath.Join(dir, DefaultFileName) {
@@ -106,5 +106,57 @@ func TestValidationCollectsErrors(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("missing error about %q: %v", want, err)
 		}
+	}
+}
+
+func TestBackendTables(t *testing.T) {
+	dir, env := fixture(t, nil)
+	getenv := func(key string) string {
+		if strings.HasPrefix(key, "IMMICH_SOCIAL_VIEW_IMMICH_") {
+			return ""
+		}
+		return env(key)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "media"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, DefaultFileName)
+	local := "[backend.local]\ndirectory = \"media\"\n"
+	if err := os.WriteFile(file, []byte(local), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(Options{Getenv: getenv})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Backend.Default != "local" || c.Backend.Local.Directory != filepath.Join(dir, "media") || c.ImmichAPIKey != "" {
+		t.Fatalf("local backend config: %+v", c.Backend)
+	}
+
+	both := `
+[backend]
+default = "local"
+[backend.immich]
+url = "http://immich:2283"
+api_key_file = "key"
+tag = "social"
+scope_cache_ttl = "0s"
+` + local
+	if err := os.WriteFile(file, []byte(both), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err = Load(Options{Getenv: getenv})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Backend.Default != "local" || c.Backend.Immich.Tag != "social" ||
+		c.Backend.Immich.ScopeCacheTTL.Duration != 0 || c.ImmichAPIKey != "secret-key" {
+		t.Fatalf("mixed backend config: %+v", c.Backend)
+	}
+	if err := os.WriteFile(file, []byte(local+"tag = \"unexpected\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(Options{Getenv: getenv}); err == nil || !strings.Contains(err.Error(), "backend.local.tag") {
+		t.Fatalf("local tag must be rejected: %v", err)
 	}
 }

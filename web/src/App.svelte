@@ -36,7 +36,7 @@
     error = '';
     api.config().then(
       (c) => (config = c),
-      (e) => (error = `无法读取 Immich 标签：${e instanceof ApiError ? e.message : e}`),
+      (e) => (error = `无法读取媒体配置：${e instanceof ApiError ? e.message : e}`),
     );
     await loadMore(true);
   }
@@ -65,7 +65,7 @@
   }
 
   async function remove(p: Post) {
-    if (!confirm('删除这条帖子？（Immich 中的媒体不受影响）')) return;
+    if (!confirm('删除这条帖子？')) return;
     try {
       await api.deletePost(p.id);
       posts = posts.filter((x) => x.id !== p.id);
@@ -96,7 +96,7 @@
     <header class="sticky top-0 z-30 flex items-center justify-between border-b border-zinc-200 bg-white/85 px-4 py-3 backdrop-blur dark:border-zinc-800 dark:bg-zinc-900/85">
       <div>
         <h1 class="text-lg font-semibold">时间线</h1>
-        {#if config}<p class="text-xs text-zinc-500">标签 <span class="font-mono">{config.tag.value}</span></p>{/if}
+        {#if config?.tag}<p class="text-xs text-zinc-500">标签 <span class="font-mono">{config.tag.value}</span></p>{/if}
       </div>
       <div class="flex items-center gap-2">
         <button class="rounded-full bg-accent px-4 py-1.5 font-medium text-white hover:bg-accent-strong" onclick={() => compose(null)}>发帖</button>
@@ -111,7 +111,7 @@
     {/each}
 
     {#if !loading && posts.length === 0 && !error}
-      <p class="px-4 py-16 text-center text-zinc-500">还没有帖子。点“发帖”从标签里挑选媒体。</p>
+      <p class="px-4 py-16 text-center text-zinc-500">还没有帖子。</p>
     {/if}
     {#if cursor}
       <div class="py-4 text-center">

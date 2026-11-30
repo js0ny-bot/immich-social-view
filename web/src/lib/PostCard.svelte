@@ -28,6 +28,6 @@
   {/if}
   <MediaGrid assets={post.assets} {onopen} />
   {#if invalid > 0}
-    <p class="mt-2 text-xs text-zinc-500">{invalid} 项媒体已失效（在 Immich 中被删除、移入回收站或移除了标签）。</p>
+    <p class="mt-2 text-xs text-zinc-500">{invalid} 项媒体已失效。</p>
   {/if}
 </article>

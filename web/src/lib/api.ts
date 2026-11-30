@@ -12,6 +12,7 @@ export interface Asset {
   durationMs?: number;
   takenAt?: string;
   fileName?: string;
+  withoutThumbnail?: boolean;
 }
 
 export type Format = 'markdown' | 'plain';
@@ -32,7 +33,8 @@ export interface Page<T> {
 }
 
 export interface AppConfig {
-  tag: { id: string; name: string; value: string };
+  mediaSource: string;
+  tag?: { id: string; name: string; value: string };
   limits: { bodyChars: number; assetsPerPost: number };
 }
 
@@ -94,21 +96,21 @@ export const api = {
   logout: () => call<{ authenticated: boolean }>('POST', '/api/logout'),
   config: () => call<AppConfig>('GET', '/api/config'),
   posts: (cursor?: string) => call<Page<Post>>('GET', '/api/posts' + q({ cursor, limit: 20 })),
-  tagAssets: (cursor?: string) => call<Page<Asset>>('GET', '/api/tag-assets' + q({ cursor, size: 60 })),
+  assets: (cursor?: string) => call<Page<Asset>>('GET', '/api/assets' + q({ cursor, size: 60 })),
   createPost: (p: PostInput) => call<Post>('POST', '/api/posts', p),
   updatePost: (id: number, p: PostInput) => call<Post>('PUT', `/api/posts/${id}`, p),
   deletePost: (id: number) => call<void>('DELETE', `/api/posts/${id}`),
 };
 
 export type MediaKind = 'thumbnail' | 'preview' | 'original' | 'video';
-export const mediaUrl = (id: string, kind: MediaKind) => `/media/${id}/${kind}`;
+export const mediaUrl = (id: string, kind: MediaKind) => `/media/${encodeURIComponent(id)}/${kind}`;
 
 export const statusLabel: Record<AssetStatus, string> = {
   ok: '',
-  missing: '已在 Immich 中删除',
+  missing: '媒体已删除或无法访问',
   trashed: '已移入 Immich 回收站',
   untagged: '已移除标签',
-  unavailable: '暂时无法连接 Immich',
+  unavailable: '媒体来源暂不可用',
 };
 
 export function formatDuration(ms?: number): string {

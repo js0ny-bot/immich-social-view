@@ -12,11 +12,28 @@ log_level = "info"                 # LOG_LEVEL / --log-level: debug, info, warn,
 cookie_secure = false              # set true when users reach the app over HTTPS
 session_ttl = "720h"               # how long a login lasts
 
-[immich]
-url = "http://immich-server:2283"                  # with or without /api
-api_key_file = "/run/secrets/immich-api-key"       # needs asset.read, asset.view, asset.download, tag.read
-tag = "social"                                     # tag id, full path ("a/b") or unique name
-scope_cache_ttl = "60s"                            # how quickly untag/delete in Immich takes effect
+[backend]
+# Select the source for the media picker. Set to "local" after configuring it.
+# When omitted, the picker uses Immich if configured, otherwise local if configured.
+# Posts always use the source recorded on each attachment.
+# default = "immich"              # IMMICH_SOCIAL_VIEW_BACKEND / --backend
+
+# Legacy [immich] configs and existing Immich attachments remain compatible.
+[backend.immich]
+url = "http://immich-server:2283"            # with or without /api
+api_key_file = "/run/secrets/immich-api-key" # needs asset.read, asset.view, asset.download, tag.read
+tag = "social"                              # tag id, full path ("a/b") or unique name
+scope_cache_ttl = "60s"
+
+# Uncomment for a read-only local media directory. Use a dedicated directory
+# with JPEG, PNG, GIF, WebP, AVIF, MP4 or WebM files in it. Hidden paths and
+# symlinks are skipped. References use relative paths, so keep filenames
+# stable after attaching them. Images use the original file for previews.
+# Videos play as provided by the directory and use a placeholder in the picker.
+# For local-only mode, remove the entire [backend.immich] block. Keep it
+# configured if existing Immich attachments should remain accessible.
+# [backend.local]
+# directory = "media"            # IMMICH_SOCIAL_VIEW_LOCAL_DIRECTORY / --local-directory
 
 [auth]
 # Contents: a bcrypt hash from `immich-social-view hash-password` (recommended)

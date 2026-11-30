@@ -50,7 +50,7 @@
               <video
                 class="max-h-full max-w-full"
                 src={mediaUrl(asset.id, 'video')}
-                poster={mediaUrl(asset.id, 'preview')}
+                poster={asset.withoutThumbnail ? undefined : mediaUrl(asset.id, 'preview')}
                 controls
                 autoplay
                 playsinline

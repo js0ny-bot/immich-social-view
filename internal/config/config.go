@@ -31,21 +31,31 @@ const (
 )
 
 type Config struct {
-	Listen       string     `toml:"listen"`
-	Database     string     `toml:"database"`
-	LogLevel     string     `toml:"log_level"`
-	CookieSecure bool       `toml:"cookie_secure"`
-	SessionTTL   Duration   `toml:"session_ttl"`
-	Immich       ImmichConf `toml:"immich"`
-	Auth         AuthConf   `toml:"auth"`
+	Listen       string      `toml:"listen"`
+	Database     string      `toml:"database"`
+	LogLevel     string      `toml:"log_level"`
+	CookieSecure bool        `toml:"cookie_secure"`
+	SessionTTL   Duration    `toml:"session_ttl"`
+	Backend      BackendConf `toml:"backend"`
+	Auth         AuthConf    `toml:"auth"`
 
 	// Resolved at load time, not configurable in the file.
 	AppDir       string     `toml:"-"`
 	File         string     `toml:"-"` // config file actually read, if any
-	ImmichAPIKey string     `toml:"-"` // contents of immich.api_key_file
+	ImmichAPIKey string     `toml:"-"` // contents of backend.immich.api_key_file
 	Password     string     `toml:"-"` // plain password from auth.password_file, or
 	PasswordHash string     `toml:"-"` // bcrypt hash from auth.password_file
 	Level        slog.Level `toml:"-"`
+}
+
+type BackendConf struct {
+	Default string     `toml:"default"`
+	Immich  ImmichConf `toml:"immich"`
+	Local   LocalConf  `toml:"local"`
+}
+
+type LocalConf struct {
+	Directory string `toml:"directory"`
 }
 
 type ImmichConf struct {
@@ -83,7 +93,7 @@ func Defaults() Config {
 		Database:   "immich-social-view.db",
 		LogLevel:   "info",
 		SessionTTL: Duration{30 * 24 * time.Hour},
-		Immich:     ImmichConf{ScopeCacheTTL: Duration{60 * time.Second}},
+		Backend:    BackendConf{Immich: ImmichConf{ScopeCacheTTL: Duration{60 * time.Second}}},
 	}
 }
 
@@ -123,14 +133,18 @@ var Fields = []Field{
 		}},
 	{Key: "session_ttl", Env: "IMMICH_SOCIAL_VIEW_SESSION_TTL", Flag: "session-ttl", Usage: "login lifetime, e.g. 720h",
 		set: dur(func(c *Config) *Duration { return &c.SessionTTL })},
-	{Key: "immich.url", Env: "IMMICH_SOCIAL_VIEW_IMMICH_URL", Flag: "immich-url", Usage: "Immich base URL",
-		set: str(func(c *Config) *string { return &c.Immich.URL })},
-	{Key: "immich.api_key_file", Env: "IMMICH_SOCIAL_VIEW_IMMICH_API_KEY_FILE", Flag: "immich-api-key-file", Usage: "file containing the Immich API key",
-		set: str(func(c *Config) *string { return &c.Immich.APIKeyFile })},
-	{Key: "immich.tag", Env: "IMMICH_SOCIAL_VIEW_IMMICH_TAG", Flag: "immich-tag", Usage: "Immich tag (id, full path or unique name)",
-		set: str(func(c *Config) *string { return &c.Immich.Tag })},
-	{Key: "immich.scope_cache_ttl", Env: "IMMICH_SOCIAL_VIEW_SCOPE_CACHE_TTL", Flag: "scope-cache-ttl", Usage: "how long an asset's tag check is cached",
-		set: dur(func(c *Config) *Duration { return &c.Immich.ScopeCacheTTL })},
+	{Key: "backend.default", Env: "IMMICH_SOCIAL_VIEW_BACKEND", Flag: "backend", Usage: "default media source: immich or local",
+		set: str(func(c *Config) *string { return &c.Backend.Default })},
+	{Key: "backend.local.directory", Env: "IMMICH_SOCIAL_VIEW_LOCAL_DIRECTORY", Flag: "local-directory", Usage: "directory containing local photos and videos",
+		set: str(func(c *Config) *string { return &c.Backend.Local.Directory })},
+	{Key: "backend.immich.url", Env: "IMMICH_SOCIAL_VIEW_IMMICH_URL", Flag: "immich-url", Usage: "Immich base URL",
+		set: str(func(c *Config) *string { return &c.Backend.Immich.URL })},
+	{Key: "backend.immich.api_key_file", Env: "IMMICH_SOCIAL_VIEW_IMMICH_API_KEY_FILE", Flag: "immich-api-key-file", Usage: "file containing the Immich API key",
+		set: str(func(c *Config) *string { return &c.Backend.Immich.APIKeyFile })},
+	{Key: "backend.immich.tag", Env: "IMMICH_SOCIAL_VIEW_IMMICH_TAG", Flag: "immich-tag", Usage: "Immich tag (id, full path or unique name)",
+		set: str(func(c *Config) *string { return &c.Backend.Immich.Tag })},
+	{Key: "backend.immich.scope_cache_ttl", Env: "IMMICH_SOCIAL_VIEW_SCOPE_CACHE_TTL", Flag: "scope-cache-ttl", Usage: "how long an asset's tag check is cached",
+		set: dur(func(c *Config) *Duration { return &c.Backend.Immich.ScopeCacheTTL })},
 	{Key: "auth.password_file", Env: "IMMICH_SOCIAL_VIEW_PASSWORD_FILE", Flag: "password-file", Usage: "file containing the bcrypt hash (or plain) login password",
 		set: str(func(c *Config) *string { return &c.Auth.PasswordFile })},
 }
@@ -169,8 +183,13 @@ func Load(o Options) (*Config, error) {
 			return nil, fmt.Errorf("config file %s: %w", p, err)
 		}
 	}
+	var immichConfigured, localConfigured bool
 	if path != "" {
-		md, err := toml.DecodeFile(path, &c)
+		file := struct {
+			*Config
+			Immich ImmichConf `toml:"immich"` // legacy table
+		}{Config: &c, Immich: c.Backend.Immich}
+		md, err := toml.DecodeFile(path, &file)
 		if err != nil {
 			return nil, fmt.Errorf("config file %s: %w", path, err)
 		}
@@ -182,11 +201,22 @@ func Load(o Options) (*Config, error) {
 			}
 			return nil, fmt.Errorf("config file %s: unknown keys: %s", path, strings.Join(keys, ", "))
 		}
+		immichConfigured = md.IsDefined("backend", "immich")
+		localConfigured = md.IsDefined("backend", "local")
+		if md.IsDefined("immich") {
+			if immichConfigured {
+				return nil, fmt.Errorf("config file %s: use only one of [immich] and [backend.immich]", path)
+			}
+			c.Backend.Immich = file.Immich
+			immichConfigured = true
+		}
 	}
 
 	var errs []error
 	for _, f := range Fields {
 		if v := getenv(f.Env); v != "" {
+			immichConfigured = immichConfigured || strings.HasPrefix(f.Key, "backend.immich.")
+			localConfigured = localConfigured || strings.HasPrefix(f.Key, "backend.local.")
 			if err := f.set(&c, v); err != nil {
 				errs = append(errs, fmt.Errorf("%s (from %s): %w", f.Key, f.Env, err))
 			}
@@ -194,12 +224,14 @@ func Load(o Options) (*Config, error) {
 	}
 	for _, f := range Fields {
 		if v, ok := o.Flags[f.Flag]; ok {
+			immichConfigured = immichConfigured || strings.HasPrefix(f.Key, "backend.immich.")
+			localConfigured = localConfigured || strings.HasPrefix(f.Key, "backend.local.")
 			if err := f.set(&c, v); err != nil {
 				errs = append(errs, fmt.Errorf("%s (from --%s): %w", f.Key, f.Flag, err))
 			}
 		}
 	}
-	errs = append(errs, c.resolveAndValidate()...)
+	errs = append(errs, c.resolveAndValidate(immichConfigured, localConfigured)...)
 	if len(errs) > 0 {
 		return &c, errors.Join(errs...)
 	}
@@ -227,14 +259,13 @@ func readSecret(key, path string) (string, error) {
 	return v, nil
 }
 
-func (c *Config) resolveAndValidate() []error {
+func (c *Config) resolveAndValidate(immichConfigured, localConfigured bool) []error {
 	var errs []error
 	bad := func(key, format string, args ...any) {
 		errs = append(errs, fmt.Errorf("%s: "+format, append([]any{key}, args...)...))
 	}
 
 	c.Database = c.abs(c.Database)
-	c.Immich.APIKeyFile = c.abs(c.Immich.APIKeyFile)
 	c.Auth.PasswordFile = c.abs(c.Auth.PasswordFile)
 
 	if c.Listen == "" {
@@ -251,23 +282,54 @@ func (c *Config) resolveAndValidate() []error {
 	if c.SessionTTL.Duration <= 0 {
 		bad("session_ttl", "must be positive")
 	}
-	if c.Immich.URL == "" {
-		bad("immich.url", "is required")
-	} else if u, err := url.Parse(c.Immich.URL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		bad("immich.url", "%q is not an http(s) URL", c.Immich.URL)
+	if c.Backend.Default == "" {
+		if immichConfigured {
+			c.Backend.Default = "immich"
+		} else if localConfigured {
+			c.Backend.Default = "local"
+		}
 	}
-	if strings.TrimSpace(c.Immich.Tag) == "" {
-		bad("immich.tag", "is required")
+	switch c.Backend.Default {
+	case "immich":
+		immichConfigured = true
+	case "local":
+		localConfigured = true
+	case "":
+	default:
+		bad("backend.default", "must be immich or local")
 	}
-	if c.Immich.ScopeCacheTTL.Duration < 0 {
-		bad("immich.scope_cache_ttl", "must not be negative")
+	if immichConfigured {
+		im := &c.Backend.Immich
+		im.APIKeyFile = c.abs(im.APIKeyFile)
+		if im.URL == "" {
+			bad("backend.immich.url", "is required")
+		} else if u, err := url.Parse(im.URL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			bad("backend.immich.url", "%q is not an http(s) URL", im.URL)
+		}
+		if strings.TrimSpace(im.Tag) == "" {
+			bad("backend.immich.tag", "is required")
+		}
+		if im.ScopeCacheTTL.Duration < 0 {
+			bad("backend.immich.scope_cache_ttl", "must not be negative")
+		}
+		if im.APIKeyFile == "" {
+			bad("backend.immich.api_key_file", "is required")
+		} else if v, err := readSecret("backend.immich.api_key_file", im.APIKeyFile); err != nil {
+			errs = append(errs, err)
+		} else {
+			c.ImmichAPIKey = v
+		}
 	}
-	if c.Immich.APIKeyFile == "" {
-		bad("immich.api_key_file", "is required")
-	} else if v, err := readSecret("immich.api_key_file", c.Immich.APIKeyFile); err != nil {
-		errs = append(errs, err)
-	} else {
-		c.ImmichAPIKey = v
+	if localConfigured {
+		const key = "backend.local.directory"
+		c.Backend.Local.Directory = c.abs(c.Backend.Local.Directory)
+		if dir := c.Backend.Local.Directory; dir == "" {
+			bad(key, "is required")
+		} else if info, err := os.Stat(dir); err != nil {
+			bad(key, "%v", err)
+		} else if !info.IsDir() {
+			bad(key, "%q is not a directory", dir)
+		}
 	}
 	if c.Auth.PasswordFile == "" {
 		bad("auth.password_file", "is required")

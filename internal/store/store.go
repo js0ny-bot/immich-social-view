@@ -1,5 +1,4 @@
-// Package store keeps posts in SQLite. Only Immich asset ids are stored;
-// media is never copied.
+// Package store keeps posts and opaque media references in SQLite.
 package store
 
 import (
@@ -19,7 +18,8 @@ var ErrNotFound = errors.New("not found")
 // Never edit a released migration, append a new one.
 //
 // Schema notes (room for threads): a post owns its text and an ordered list
-// of asset references. A future "thread" is planned as a new table
+// of asset references. The asset_id column also accepts source-qualified IDs.
+// A future "thread" is planned as a new table
 // threads(id, created_at, ...) plus posts.thread_id/posts.thread_position,
 // back-filled so every existing post becomes a one-post thread. Nothing here
 // assumes one post == one timeline entry except the List query.

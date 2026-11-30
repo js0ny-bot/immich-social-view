@@ -5,25 +5,30 @@ package integration
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"image"
 	"image/color"
+	"image/png"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
 
+	"immich-social-view/internal/backend"
 	"immich-social-view/internal/fakeimmich"
 	"immich-social-view/internal/immich"
 	"immich-social-view/internal/logx"
-	"immich-social-view/internal/scope"
 	"immich-social-view/internal/server"
 	"immich-social-view/internal/store"
 )
@@ -35,10 +40,16 @@ type env struct {
 	client *http.Client
 	tag    *fakeimmich.Tag
 	logs   *bytes.Buffer
+	store  *store.Store
 }
 
 // newEnv starts fake Immich + the app. ttl is the scope cache TTL.
 func newEnv(t *testing.T, ttl time.Duration) *env {
+	t.Helper()
+	return newEnvWithLocal(t, ttl, nil)
+}
+
+func newEnvWithLocal(t *testing.T, ttl time.Duration, local *backend.Local) *env {
 	t.Helper()
 	f := fakeimmich.New("test-key")
 	tag := f.AddTag("social")
@@ -66,17 +77,21 @@ func newEnv(t *testing.T, ttl time.Duration) *env {
 	ic := immich.New(im.URL, "test-key", nil)
 	logs := &bytes.Buffer{}
 	srv := &server.Server{
-		Store:  st,
-		Immich: ic,
-		Scope:  scope.New(ic, "social", ttl),
-		Auth:   server.NewAuth("", hash, key, time.Hour, false),
-		Static: fstest.MapFS{"index.html": {Data: []byte("<!doctype html><title>isv</title>")}},
-		Log:    logx.New(logs, slog.LevelDebug),
+		Store:         st,
+		Sources:       map[string]backend.Source{backend.ImmichName: backend.NewImmich(ic, "social", ttl)},
+		DefaultSource: backend.ImmichName,
+		Auth:          server.NewAuth("", hash, key, time.Hour, false),
+		Static:        fstest.MapFS{"index.html": {Data: []byte("<!doctype html><title>isv</title>")}},
+		Log:           logx.New(logs, slog.LevelDebug),
+	}
+	if local != nil {
+		srv.Sources[backend.LocalName] = local
+		srv.DefaultSource = backend.LocalName
 	}
 	app := httptest.NewServer(srv.Handler())
 	t.Cleanup(app.Close)
 	jar, _ := cookiejar.New(nil)
-	return &env{t: t, fake: f, app: app, client: &http.Client{Jar: jar}, tag: tag, logs: logs}
+	return &env{t: t, fake: f, app: app, client: &http.Client{Jar: jar}, tag: tag, logs: logs, store: st}
 }
 
 func (e *env) do(method, path string, body any, hdr ...string) (*http.Response, []byte) {
@@ -344,4 +359,105 @@ func TestImmichDown(t *testing.T) {
 	e.want(502, "GET", "/media/"+a.ID+"/thumbnail", nil)
 	e.want(502, "GET", "/api/tag-assets", nil)
 	e.want(502, "POST", "/api/posts", map[string]any{"body": "x", "assetIds": []string{fakeimmich.NewUUID()}})
+}
+
+func TestLocalDefaultWithLegacyAttachments(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "a"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var picture bytes.Buffer
+	if err := png.Encode(&picture, image.NewRGBA(image.Rect(0, 0, 3, 2))); err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string][]byte{
+		"a/photo.png": picture.Bytes(),
+		"a.png":       picture.Bytes(),
+		"clip.mp4":    []byte("video bytes"),
+		".hidden.png": picture.Bytes(),
+		"other.txt":   []byte("not media"),
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	outside := filepath.Join(t.TempDir(), "outside.png")
+	if err := os.WriteFile(outside, picture.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, "outside.png")); err != nil {
+		t.Fatal(err)
+	}
+	local, err := backend.OpenLocal(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { local.Close() })
+	e := newEnvWithLocal(t, 0, local)
+	oldAsset := e.fake.AddImage("legacy.jpg", time.Now(), color.RGBA{}, e.tag.ID)
+	oldPost, err := e.store.CreatePost(context.Background(), store.PostInput{
+		Body: "old post", Format: store.FormatPlain, AssetIDs: []string{oldAsset.ID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.want(401, "GET", "/api/assets", nil)
+	e.login()
+	cfg := decode[map[string]any](t, e.want(200, "GET", "/api/config", nil))
+	if cfg["mediaSource"] != "local" || cfg["tag"] != nil {
+		t.Fatalf("local config: %v", cfg)
+	}
+
+	type page struct {
+		Items      []backend.Asset `json:"items"`
+		NextCursor string          `json:"nextCursor"`
+	}
+	first := decode[page](t, e.want(200, "GET", "/api/assets?size=1", nil))
+	second := decode[page](t, e.want(200, "GET", "/api/assets?size=2&cursor="+first.NextCursor, nil))
+	if len(first.Items) != 1 || first.Items[0].FileName != "photo.png" || first.NextCursor == "" ||
+		len(second.Items) != 2 || second.Items[0].FileName != "a.png" || !second.Items[1].WithoutThumbnail || second.NextCursor != "" {
+		t.Fatalf("local pages: %+v %+v", first, second)
+	}
+	e.want(400, "GET", "/api/assets?cursor=%21", nil)
+	legacy := decode[page](t, e.want(200, "GET", "/api/tag-assets", nil))
+	if len(legacy.Items) != 1 || legacy.Items[0].ID != oldAsset.ID {
+		t.Fatalf("legacy picker: %+v", legacy)
+	}
+
+	img, video := first.Items[0].ID, second.Items[1].ID
+	imgURL := "/media/" + url.PathEscape(img) + "/"
+	res, b := e.do("GET", imgURL+"thumbnail", nil)
+	if res.StatusCode != 200 || res.Header.Get("Content-Type") != "image/png" || !bytes.Equal(b, picture.Bytes()) {
+		t.Fatalf("local image: HTTP %d %v", res.StatusCode, res.Header)
+	}
+	if got := e.want(206, "GET", "/media/"+url.PathEscape(video)+"/video", nil, "Range", "bytes=0-4"); string(got) != "video" {
+		t.Fatalf("video range: %q", got)
+	}
+	for _, name := range []string{"outside.png", "../outside.png", ".hidden.png", "other.txt"} {
+		ref := url.PathEscape("local:" + base64.RawURLEncoding.EncodeToString([]byte(name)))
+		e.want(404, "GET", "/media/"+ref+"/original", nil)
+	}
+
+	postURL := fmt.Sprintf("/api/posts/%d", oldPost.ID)
+	got := decode[postView](t, e.want(200, "GET", postURL, nil))
+	if got.Assets[0].ID != oldAsset.ID || got.Assets[0].Status != "ok" {
+		t.Fatalf("legacy post: %+v", got)
+	}
+	e.want(200, "GET", "/media/"+oldAsset.ID+"/thumbnail", nil)
+	input := map[string]any{"body": "mixed", "assetIds": []string{oldAsset.ID, img, video}}
+	got = decode[postView](t, e.want(200, "PUT", postURL, input))
+	if len(got.Assets) != 3 || got.Assets[1].ID != img || got.Assets[2].Type != "VIDEO" {
+		t.Fatalf("mixed post: %+v", got)
+	}
+
+	if err := os.Remove(filepath.Join(dir, "a", "photo.png")); err != nil {
+		t.Fatal(err)
+	}
+	e.fake.SetTagged(oldAsset.ID, e.tag.ID, false)
+	e.want(404, "GET", imgURL+"original", nil)
+	e.want(404, "GET", "/media/"+oldAsset.ID+"/thumbnail", nil)
+	got = decode[postView](t, e.want(200, "PUT", postURL, input))
+	if got.Assets[0].Status != "untagged" || got.Assets[1].Status != "missing" || got.Assets[2].Status != "ok" {
+		t.Fatalf("invalidated attachments: %+v", got)
+	}
 }

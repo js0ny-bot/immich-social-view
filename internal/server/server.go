@@ -1,5 +1,4 @@
-// Package server wires the HTTP API, the Immich media proxy and the
-// embedded frontend.
+// Package server wires the HTTP API, media sources and embedded frontend.
 package server
 
 import (
@@ -21,9 +20,8 @@ import (
 	"github.com/yuin/goldmark/extension"
 	gmhtml "github.com/yuin/goldmark/renderer/html"
 
-	"immich-social-view/internal/immich"
+	"immich-social-view/internal/backend"
 	"immich-social-view/internal/logx"
-	"immich-social-view/internal/scope"
 	"immich-social-view/internal/store"
 )
 
@@ -33,12 +31,12 @@ const (
 )
 
 type Server struct {
-	Store  *store.Store
-	Immich *immich.Client
-	Scope  *scope.Checker
-	Auth   *Auth
-	Static fs.FS // built frontend (index.html at root); may be nil
-	Log    *slog.Logger
+	Store         *store.Store
+	Sources       map[string]backend.Source
+	DefaultSource string
+	Auth          *Auth
+	Static        fs.FS // built frontend (index.html at root); may be nil
+	Log           *slog.Logger
 
 	md goldmark.Markdown
 }
@@ -54,7 +52,12 @@ func (s *Server) Handler() http.Handler {
 
 	api := http.NewServeMux()
 	api.HandleFunc("GET /api/config", s.handleConfig)
-	api.HandleFunc("GET /api/tag-assets", s.handleTagAssets)
+	api.HandleFunc("GET /api/assets", func(w http.ResponseWriter, r *http.Request) {
+		s.handleAssets(w, r, s.DefaultSource)
+	})
+	api.HandleFunc("GET /api/tag-assets", func(w http.ResponseWriter, r *http.Request) {
+		s.handleAssets(w, r, backend.ImmichName)
+	})
 	api.HandleFunc("GET /api/posts", s.handleListPosts)
 	api.HandleFunc("POST /api/posts", s.handleCreatePost)
 	api.HandleFunc("GET /api/posts/{id}", s.handleGetPost)
@@ -146,36 +149,14 @@ func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 
 // ---- views ----
 
-type AssetView struct {
-	ID       string       `json:"id"`
-	Status   scope.Status `json:"status"`
-	Type     string       `json:"type,omitempty"`
-	Width    *int         `json:"width,omitempty"`
-	Height   *int         `json:"height,omitempty"`
-	Duration *int         `json:"durationMs,omitempty"`
-	TakenAt  string       `json:"takenAt,omitempty"`
-	FileName string       `json:"fileName,omitempty"`
-}
-
-func assetView(id string, r scope.Result) AssetView {
-	v := AssetView{ID: id, Status: r.Status}
-	// Only describe assets that may be shown; invalid ones stay opaque.
-	if r.Status == scope.OK && r.Asset != nil {
-		a := r.Asset
-		v.Type, v.Width, v.Height, v.Duration = a.Type, a.Width, a.Height, a.Duration
-		v.TakenAt, v.FileName = a.LocalDateTime, a.OriginalFileName
-	}
-	return v
-}
-
 type PostView struct {
-	ID        int64       `json:"id"`
-	Body      string      `json:"body"`
-	Format    string      `json:"format"`
-	HTML      string      `json:"html"`
-	Assets    []AssetView `json:"assets"`
-	CreatedAt time.Time   `json:"createdAt"`
-	UpdatedAt time.Time   `json:"updatedAt"`
+	ID        int64           `json:"id"`
+	Body      string          `json:"body"`
+	Format    string          `json:"format"`
+	HTML      string          `json:"html"`
+	Assets    []backend.Asset `json:"assets"`
+	CreatedAt time.Time       `json:"createdAt"`
+	UpdatedAt time.Time       `json:"updatedAt"`
 }
 
 func (s *Server) render(p *store.Post) string {
@@ -194,13 +175,13 @@ func (s *Server) postViews(r *http.Request, posts []*store.Post) []PostView {
 	for _, p := range posts {
 		ids = append(ids, p.AssetIDs...)
 	}
-	res := s.Scope.CheckMany(r.Context(), ids)
+	res := s.checkAssets(r, ids)
 	out := make([]PostView, 0, len(posts))
 	for _, p := range posts {
 		v := PostView{ID: p.ID, Body: p.Body, Format: string(p.Format), HTML: s.render(p),
-			CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt, Assets: make([]AssetView, 0, len(p.AssetIDs))}
+			CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt, Assets: make([]backend.Asset, 0, len(p.AssetIDs))}
 		for _, id := range p.AssetIDs {
-			v.Assets = append(v.Assets, assetView(id, res[id]))
+			v.Assets = append(v.Assets, res[id])
 		}
 		out = append(out, v)
 	}
@@ -210,45 +191,73 @@ func (s *Server) postViews(r *http.Request, posts []*store.Post) []PostView {
 // ---- API ----
 
 func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
-	t, err := s.Scope.Tag(r.Context())
-	if err != nil {
-		s.logger("api").Error("resolve tag", "err", err)
-		writeError(w, http.StatusBadGateway, "cannot reach Immich or resolve tag")
-		return
+	out := map[string]any{
+		"mediaSource": s.DefaultSource,
+		"limits":      map[string]int{"bodyChars": MaxBodyRunes, "assetsPerPost": MaxAssetsPerPost},
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"tag":    map[string]string{"id": t.ID, "name": t.Name, "value": t.Value},
-		"limits": map[string]int{"bodyChars": MaxBodyRunes, "assetsPerPost": MaxAssetsPerPost},
-	})
+	if im, ok := s.Sources[s.DefaultSource].(*backend.Immich); ok {
+		t, err := im.Tag(r.Context())
+		if err != nil {
+			s.logger("api").Error("resolve tag", "err", err)
+			writeError(w, http.StatusBadGateway, "cannot reach Immich or resolve tag")
+			return
+		}
+		out["tag"] = map[string]string{"id": t.ID, "name": t.Name, "value": t.Value}
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
-func (s *Server) handleTagAssets(w http.ResponseWriter, r *http.Request) {
-	t, err := s.Scope.Tag(r.Context())
-	if err != nil {
-		s.logger("api").Error("resolve tag", "err", err)
-		writeError(w, http.StatusBadGateway, "cannot reach Immich or resolve tag")
-		return
-	}
-	size, _ := strconv.Atoi(r.URL.Query().Get("size"))
-	if size <= 0 || size > 500 {
-		size = 100
-	}
-	page, err := s.Immich.AssetsByTag(r.Context(), t.ID, r.URL.Query().Get("cursor"), size)
-	if err != nil {
-		s.logger("api").Error("search tag assets", "err", err)
-		writeError(w, http.StatusBadGateway, "Immich search failed")
-		return
-	}
-	s.Scope.Remember(page.Items)
-	items := make([]AssetView, 0, len(page.Items))
-	for i := range page.Items {
-		a := &page.Items[i]
-		if a.IsTrashed {
-			continue
+func (s *Server) handleAssets(w http.ResponseWriter, r *http.Request, name string) {
+	source := s.Sources[name]
+	items := []backend.Asset{}
+	var next string
+	if source != nil {
+		size, _ := strconv.Atoi(r.URL.Query().Get("size"))
+		if size <= 0 || size > 500 {
+			size = 100
 		}
-		items = append(items, assetView(a.ID, scope.Result{Status: scope.OK, Asset: a}))
+		assets, cursor, err := source.List(r.Context(), r.URL.Query().Get("cursor"), size)
+		switch {
+		case errors.Is(err, backend.ErrInvalidCursor):
+			writeError(w, http.StatusBadRequest, "invalid media cursor")
+			return
+		case err != nil:
+			s.logger("api").Error("list media", "source", name, "err", err)
+			writeError(w, http.StatusBadGateway, "media source unavailable")
+			return
+		}
+		for _, asset := range assets {
+			asset.ID = backend.Ref(name, asset.ID)
+			items = append(items, asset)
+		}
+		next = cursor
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items, "nextCursor": page.NextCursor})
+	writeJSON(w, http.StatusOK, map[string]any{"items": items, "nextCursor": next})
+}
+
+func (s *Server) checkAssets(r *http.Request, refs []string) map[string]backend.Asset {
+	bySource := make(map[string][]string)
+	checked := make(map[string]backend.Asset, len(refs))
+	for _, ref := range refs {
+		name, id, valid := backend.SplitRef(ref)
+		if valid && s.Sources[name] != nil {
+			bySource[name] = append(bySource[name], id)
+		}
+	}
+	results := make(map[string]map[string]backend.Asset, len(bySource))
+	for name, ids := range bySource {
+		results[name] = s.Sources[name].CheckMany(r.Context(), ids)
+	}
+	for _, ref := range refs {
+		name, id, _ := backend.SplitRef(ref)
+		asset, ok := results[name][id]
+		if !ok {
+			asset.Status = backend.Unavailable
+		}
+		asset.ID = ref
+		checked[ref] = asset
+	}
+	return checked
 }
 
 func encodeCursor(c *store.Cursor) string {
@@ -321,7 +330,7 @@ type postInput struct {
 	AssetIDs []string `json:"assetIds"`
 }
 
-// validate checks the input; assets must currently be in scope, except ones
+// validate checks the input; assets must currently be available, except ones
 // listed in keep (already in the post being edited, possibly invalid now).
 func (s *Server) validate(r *http.Request, in postInput, keep map[string]bool) (store.PostInput, int, string) {
 	out := store.PostInput{Body: strings.TrimSpace(in.Body), Format: store.Format(in.Format), AssetIDs: in.AssetIDs}
@@ -345,11 +354,13 @@ func (s *Server) validate(r *http.Request, in postInput, keep map[string]bool) (
 	}
 	seen := map[string]bool{}
 	var check []string
-	for _, id := range out.AssetIDs {
-		id = strings.ToLower(id)
-		if !immich.IsUUID(id) {
-			return out, http.StatusBadRequest, "invalid asset id " + strconv.Quote(id)
+	for i, ref := range out.AssetIDs {
+		name, id, valid := backend.SplitRef(ref)
+		if !valid {
+			return out, http.StatusBadRequest, "invalid asset id " + strconv.Quote(ref)
 		}
+		id = backend.Ref(name, id)
+		out.AssetIDs[i] = id
 		if seen[id] {
 			return out, http.StatusBadRequest, "asset listed twice: " + id
 		}
@@ -358,16 +369,13 @@ func (s *Server) validate(r *http.Request, in postInput, keep map[string]bool) (
 			check = append(check, id)
 		}
 	}
-	for i := range out.AssetIDs {
-		out.AssetIDs[i] = strings.ToLower(out.AssetIDs[i])
-	}
-	res := s.Scope.CheckMany(r.Context(), check)
+	res := s.checkAssets(r, check)
 	for _, id := range check {
 		switch st := res[id].Status; {
-		case st == scope.Unavailable:
-			return out, http.StatusBadGateway, "cannot verify asset " + id + " with Immich"
-		case !st.Valid():
-			return out, http.StatusUnprocessableEntity, "asset " + id + " is not in the tag (" + string(st) + ")"
+		case st == backend.Unavailable:
+			return out, http.StatusBadGateway, "cannot verify asset " + id + " with its media source"
+		case st != backend.OK:
+			return out, http.StatusUnprocessableEntity, "asset " + id + " is not available (" + string(st) + ")"
 		}
 	}
 	return out, 0, ""
