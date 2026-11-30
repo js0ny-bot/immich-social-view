@@ -1,6 +1,7 @@
 <script lang="ts">
   import { Dialog } from 'bits-ui';
   import { api, ApiError, type Asset, type AppConfig, type Format, type Post } from './api';
+  import { t, type MessageKey } from './i18n';
   import { move } from './layout';
   import AssetPicker from './AssetPicker.svelte';
   import MediaTile from './MediaTile.svelte';
@@ -16,7 +17,7 @@
   let format = $state<Format>('markdown');
   let chosen = $state<Asset[]>([]);
   let saving = $state(false);
-  let error = $state('');
+  let error = $state<MessageKey | ''>('');
 
   const maxAssets = $derived(config?.limits.assetsPerPost ?? 50);
   const maxChars = $derived(config?.limits.bodyChars ?? 10000);
@@ -51,7 +52,12 @@
       onsaved(p, !editing);
       open = false;
     } catch (err) {
-      error = err instanceof ApiError ? err.message : String(err);
+      error = 'postSaveFailed';
+      if (err instanceof ApiError) {
+        if (err.status === 400) error = 'checkPost';
+        if (err.status === 422) error = 'checkAttachments';
+        if (err.status === 502) error = 'asset_unavailable';
+      }
     } finally {
       saving = false;
     }
@@ -66,8 +72,8 @@
     >
       <form class="flex min-h-0 flex-1 flex-col" onsubmit={save}>
         <div class="flex items-center justify-between border-b border-zinc-200 px-4 py-3 dark:border-zinc-800">
-          <Dialog.Title class="font-semibold">{editing ? '编辑帖子' : '新帖子'}</Dialog.Title>
-          <Dialog.Close type="button" class="rounded-full p-1 hover:bg-zinc-100 dark:hover:bg-zinc-800" aria-label="关闭">
+          <Dialog.Title class="font-semibold">{$t(editing ? 'editPost' : 'newPost')}</Dialog.Title>
+          <Dialog.Close type="button" class="rounded-full p-1 hover:bg-zinc-100 dark:hover:bg-zinc-800" aria-label={$t('close')}>
             <svg viewBox="0 0 24 24" class="size-5" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 6l12 12M18 6L6 18" /></svg>
           </Dialog.Close>
         </div>
@@ -76,7 +82,8 @@
           <textarea
             bind:value={body}
             rows="5"
-            placeholder="写点什么…"
+            placeholder={$t('writePost')}
+            aria-label={$t('writePost')}
             class="w-full resize-y rounded-lg border border-zinc-300 bg-transparent p-2 focus:border-accent focus:outline-none dark:border-zinc-700"
           ></textarea>
           <div class="mt-1 flex items-center justify-between text-xs text-zinc-500">
@@ -88,15 +95,15 @@
           </div>
 
           {#if chosen.length > 0}
-            <h3 class="mt-4 mb-1 text-sm font-medium">已选媒体（{chosen.length} / {maxAssets}，按顺序展示）</h3>
+            <h3 class="mt-4 mb-1 text-sm font-medium">{$t('selectedMedia', { count: chosen.length, max: maxAssets })}</h3>
             <ol class="flex gap-2 overflow-x-auto pb-2">
               {#each chosen as a, i (a.id)}
                 <li class="relative w-24 shrink-0">
                   <div class="aspect-square overflow-hidden rounded"><MediaTile asset={a} /></div>
                   <div class="mt-1 flex justify-between text-xs">
-                    <button type="button" class="rounded px-1 hover:bg-zinc-100 disabled:opacity-30 dark:hover:bg-zinc-800" disabled={i === 0} onclick={() => (chosen = move(chosen, i, -1))} aria-label="前移">←</button>
-                    <button type="button" class="rounded px-1 text-red-600 hover:bg-red-50 dark:hover:bg-red-950" onclick={() => toggle(a)} aria-label="移除">移除</button>
-                    <button type="button" class="rounded px-1 hover:bg-zinc-100 disabled:opacity-30 dark:hover:bg-zinc-800" disabled={i === chosen.length - 1} onclick={() => (chosen = move(chosen, i, 1))} aria-label="后移">→</button>
+                    <button type="button" class="rounded px-1 hover:bg-zinc-100 disabled:opacity-30 dark:hover:bg-zinc-800" disabled={i === 0} onclick={() => (chosen = move(chosen, i, -1))} aria-label={$t('moveEarlier')}>←</button>
+                    <button type="button" class="rounded px-1 text-red-600 hover:bg-red-50 dark:hover:bg-red-950" onclick={() => toggle(a)} aria-label={$t('removeAttachment')}>{$t('remove')}</button>
+                    <button type="button" class="rounded px-1 hover:bg-zinc-100 disabled:opacity-30 dark:hover:bg-zinc-800" disabled={i === chosen.length - 1} onclick={() => (chosen = move(chosen, i, 1))} aria-label={$t('moveLater')}>→</button>
                   </div>
                 </li>
               {/each}
@@ -105,20 +112,16 @@
 
           {#if open && config?.mediaSource}
             <h3 class="mt-4 mb-1 text-sm font-medium">
-              {#if config.tag}
-                标签 <span class="font-mono">{config.tag.value}</span> 中的媒体
-              {:else}
-                可选媒体
-              {/if}
+              {config.tag ? $t('taggedMedia', { tag: config.tag.value }) : $t('availableMedia')}
             </h3>
             <AssetPicker selected={chosen.map((a) => a.id)} max={maxAssets} ontoggle={toggle} />
           {/if}
         </div>
 
         <div class="flex items-center justify-end gap-3 border-t border-zinc-200 px-4 py-3 dark:border-zinc-800">
-          {#if error}<p class="mr-auto text-sm text-red-600">{error}</p>{/if}
+          {#if error}<p class="mr-auto text-sm text-red-600">{$t(error)}</p>{/if}
           <button type="submit" disabled={!canSave} class="rounded-full bg-accent px-5 py-1.5 font-medium text-white hover:bg-accent-strong disabled:opacity-50">
-            {saving ? '保存中…' : editing ? '保存' : '发布'}
+            {$t(saving ? 'saving' : editing ? 'save' : 'publish')}
           </button>
         </div>
       </form>

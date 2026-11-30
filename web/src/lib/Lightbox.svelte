@@ -1,6 +1,8 @@
 <script lang="ts">
   import { Dialog } from 'bits-ui';
-  import { mediaUrl, statusLabel, type Asset } from './api';
+  import { mediaUrl, type Asset } from './api';
+
+  import { t } from './i18n';
 
   let {
     open = $bindable(false),
@@ -25,14 +27,14 @@
   <Dialog.Portal>
     <Dialog.Overlay class="fixed inset-0 z-40 bg-black/90" />
     <Dialog.Content class="fixed inset-0 z-50 flex flex-col text-white outline-none">
-      <Dialog.Title class="sr-only">媒体查看器</Dialog.Title>
+      <Dialog.Title class="sr-only">{$t('mediaViewer')}</Dialog.Title>
       <div class="flex items-center justify-between gap-2 p-3 text-sm">
         <span class="tabular-nums opacity-80">{index + 1} / {assets.length}</span>
         <div class="flex items-center gap-3">
           {#if asset?.status === 'ok'}
-            <a class="opacity-80 hover:opacity-100" href={mediaUrl(asset.id, 'original')} target="_blank" rel="noopener">原图</a>
+            <a class="opacity-80 hover:opacity-100" href={mediaUrl(asset.id, 'original')} target="_blank" rel="noopener">{$t('originalFile')}</a>
           {/if}
-          <Dialog.Close class="rounded-full p-1.5 hover:bg-white/10" aria-label="关闭">
+          <Dialog.Close class="rounded-full p-1.5 hover:bg-white/10" aria-label={$t('close')}>
             <svg viewBox="0 0 24 24" class="size-6" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 6l12 12M18 6L6 18" /></svg>
           </Dialog.Close>
         </div>
@@ -42,8 +44,8 @@
           {#key asset.id}
             {#if asset.status !== 'ok'}
               <div class="text-center opacity-80">
-                <p class="text-lg">已失效</p>
-                <p class="text-sm">{statusLabel[asset.status]}</p>
+                <p class="text-lg">{$t(asset.status === 'unavailable' ? 'mediaUnavailable' : 'mediaInvalid')}</p>
+                <p class="text-sm">{$t(`asset_${asset.status}`)}</p>
               </div>
             {:else if asset.type === 'VIDEO'}
               <!-- svelte-ignore a11y_media_has_caption -->
@@ -61,10 +63,10 @@
           {/key}
         {/if}
         {#if assets.length > 1}
-          <button class="absolute top-1/2 left-2 -translate-y-1/2 rounded-full bg-white/10 p-2 hover:bg-white/20" onclick={prev} aria-label="上一项">
+          <button class="absolute top-1/2 left-2 -translate-y-1/2 rounded-full bg-white/10 p-2 hover:bg-white/20" onclick={prev} aria-label={$t('previousMedia')}>
             <svg viewBox="0 0 24 24" class="size-6" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 6l-6 6 6 6" /></svg>
           </button>
-          <button class="absolute top-1/2 right-2 -translate-y-1/2 rounded-full bg-white/10 p-2 hover:bg-white/20" onclick={next} aria-label="下一项">
+          <button class="absolute top-1/2 right-2 -translate-y-1/2 rounded-full bg-white/10 p-2 hover:bg-white/20" onclick={next} aria-label={$t('nextMedia')}>
             <svg viewBox="0 0 24 24" class="size-6" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 6l6 6-6 6" /></svg>
           </button>
         {/if}

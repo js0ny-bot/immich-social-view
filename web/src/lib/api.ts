@@ -105,14 +105,6 @@ export const api = {
 export type MediaKind = 'thumbnail' | 'preview' | 'original' | 'video';
 export const mediaUrl = (id: string, kind: MediaKind) => `/media/${encodeURIComponent(id)}/${kind}`;
 
-export const statusLabel: Record<AssetStatus, string> = {
-  ok: '',
-  missing: '媒体已删除或无法访问',
-  trashed: '已移入 Immich 回收站',
-  untagged: '已移除标签',
-  unavailable: '媒体来源暂不可用',
-};
-
 export function formatDuration(ms?: number): string {
   if (!ms) return '';
   const s = Math.round(ms / 1000);

@@ -1,5 +1,7 @@
 <script lang="ts">
-  import { mediaUrl, statusLabel, formatDuration, type Asset } from './api';
+  import { mediaUrl, formatDuration, type Asset } from './api';
+
+  import { t } from './i18n';
 
   let {
     asset,
@@ -42,14 +44,14 @@
   <!-- Invalid (deleted / trashed / untagged) or unreachable: keep the slot. -->
   <div
     class="flex h-full w-full flex-col items-center justify-center gap-1 bg-zinc-200 p-2 text-center text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400 {klass}"
-    title={failed ? '加载失败' : statusLabel[asset.status]}
+    title={$t(failed ? 'mediaLoadFailed' : `asset_${asset.status}`)}
   >
     <svg viewBox="0 0 24 24" class="size-6" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
       <rect x="3" y="4" width="18" height="16" rx="2" /><path d="M4 4l16 16" />
     </svg>
-    <span class="text-sm font-medium">{asset.status === 'unavailable' || failed ? '暂不可用' : '已失效'}</span>
+    <span class="text-sm font-medium">{$t(asset.status === 'unavailable' || failed ? 'mediaUnavailable' : 'mediaInvalid')}</span>
     {#if asset.status !== 'ok'}
-      <span class="text-xs">{statusLabel[asset.status]}</span>
+      <span class="text-xs">{$t(`asset_${asset.status}`)}</span>
     {/if}
   </div>
 {/if}

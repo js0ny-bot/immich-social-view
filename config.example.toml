@@ -18,7 +18,6 @@ session_ttl = "720h"               # how long a login lasts
 # Posts always use the source recorded on each attachment.
 # default = "immich"              # IMMICH_SOCIAL_VIEW_BACKEND / --backend
 
-# Legacy [immich] configs and existing Immich attachments remain compatible.
 [backend.immich]
 url = "http://immich-server:2283"            # with or without /api
 api_key_file = "/run/secrets/immich-api-key" # needs asset.read, asset.view, asset.download, tag.read

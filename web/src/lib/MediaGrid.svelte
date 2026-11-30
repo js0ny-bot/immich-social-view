@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Asset } from './api';
+  import { t } from './i18n';
   import { gridLayout } from './layout';
   import MediaTile from './MediaTile.svelte';
 
@@ -24,7 +25,7 @@
         style:grid-column="span {cell.colSpan}"
         style:grid-row="span {cell.rowSpan}"
         onclick={() => onopen(cell.index)}
-        aria-label="查看第 {cell.index + 1} 项"
+        aria-label={$t('viewMedia', { index: cell.index + 1 })}
       >
         <MediaTile asset={a} size={assets.length === 1 ? 'preview' : 'thumbnail'} />
         {#if cell.more > 0}
